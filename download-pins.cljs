@@ -12,6 +12,7 @@
 
 ;;; Functions from pinview.data
 (defn fetch-json [url]
+  (println "Fetching JSON from" url)
   (p/let [res (js/fetch url)]
     (if (j/get res :ok)
       (.json res)
@@ -45,6 +46,12 @@
       (.replace "/236x/" "/1200x/")))
 ;;; End of functions from pinview.data
 
+(defn file-exists? [path]
+  (println "Checking for file:" path)
+  (-> (fsp/access path fs/constants.F_OK)
+      (p/then (fn [_] (println "File exists:" path) true))
+      (p/catch (fn [_] (println "File does not exist:" path) false))))
+
 (def cli-options
   [["-v" nil "Verbosity level"
     :id :verbosity
@@ -69,26 +76,30 @@
           (println " -" board-name))))))
 
 (defn download-pin-assets [pin dir verbosity]
-  (p/let [_ (when (> verbosity 0) (println "Processing pin" (j/get pin :id)))]
-    (let [pin-id (j/get pin :id)
-          img-url (get-biggest-pin-url pin)
-          url-parts (.split img-url "/")
-          img-ext (when (and (last url-parts) (re-find #"\." (last url-parts))) (last (.split (last url-parts) ".")))
-          json-filename (path/join dir (str pin-id ".json"))
-          img-filename (when img-ext (path/join dir (str pin-id "." img-ext)))]
-      (p/all
-       (cond-> []
-         (not (fs/existsSync json-filename))
-         (conj (p/do!
-                 (when (> verbosity 0) (println "Downloading JSON for pin" pin-id))
-                 (fsp/writeFile json-filename (js/JSON.stringify pin nil 2))))
+  (let [pin-id (j/get pin :id)]
+    (-> (p/let [img-url (get-biggest-pin-url pin)
+                url-parts (.split img-url "/")
+                img-ext (when (and (last url-parts) (re-find #"\." (last url-parts))) (last (.split (last url-parts) ".")))
+                json-filename (path/join dir (str pin-id ".json"))
+                img-filename (when img-ext (path/join dir (str pin-id "." img-ext)))
+                json-exists? (file-exists? json-filename)
+                img-exists? (if img-filename (file-exists? img-filename) true)]
+          (println "Processing pin" pin-id)
+          (p/all
+           (cond-> []
+             (not json-exists?)
+             (conj (p/do!
+                     (println "Saving JSON for pin" pin-id "to" json-filename)
+                     (fsp/writeFile json-filename (js/JSON.stringify pin nil 2))))
 
-         (and img-filename (not (fs/existsSync img-filename)))
-         (conj (p/do!
-                 (when (> verbosity 0) (println "Downloading image for pin" pin-id))
-                 (p/let [img-res (js/fetch img-url)
-                         img-buffer (.arrayBuffer img-res)]
-                   (fsp/writeFile img-filename (js/Buffer.from img-buffer))))))))))
+             (and img-filename (not img-exists?))
+             (conj (p/do!
+                     (println "Downloading image for pin" pin-id "from" img-url)
+                     (p/let [img-res (js/fetch img-url)
+                             img-buffer (.arrayBuffer img-res)]
+                       (println "Saving image for pin" pin-id "to" img-filename)
+                       (fsp/writeFile img-filename (js/Buffer.from img-buffer))))))))
+        (p/then #(if (seq %) 1 0)))))
 
 (defn download-board-pins [username board-name verbosity]
   (p/let [user-pins (fetch-user-pins username)]
@@ -105,9 +116,12 @@
                     dir (path/join username board-name)]
                 (println "Found" (count pins) "pins on board" board-name)
                 (p/let [_ (fsp/mkdir dir #js {:recursive true})
-                        results (p/all (for [pin pins]
-                                         (download-pin-assets pin dir verbosity)))]
-                  (println "Downloaded assets for" (count results) "pins to" dir))))))))))
+                        download-counts (p/all (for [pin pins]
+                                                 (download-pin-assets pin dir verbosity)))
+                        newly-downloaded (apply + download-counts)
+                        all-files (fsp/readdir dir)
+                        total-pins-in-folder (count (filter #(.endsWith % ".json") (js->clj all-files)))]
+                  (println "Downloaded" newly-downloaded "new pins of" (count pins) "board pins." total-pins-in-folder "total pins in folder."))))))))))
 
 (defn main [& args]
   (let [{:keys [options arguments errors summary]} (cli/parse-opts args cli-options)
@@ -163,4 +177,7 @@
                                   3 2))))))
 
 (defonce started
-  (apply main (not-empty (get-args js/process.argv))))
+  (-> (apply main (not-empty (get-args js/process.argv)))
+      (p/catch (fn [err]
+                 (println "An error occurred:" (or (.-stack err) err))
+                 (js/process.exit 1)))))
