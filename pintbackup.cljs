@@ -1,5 +1,5 @@
 #!/usr/bin/env -S npx nbb
-(ns download-pins
+(ns pintbackup
   {:clj-kondo/config '{:lint-as {promesa.core/let clojure.core/let}}}
   (:require
     [clojure.tools.cli :as cli]
