@@ -47,10 +47,14 @@
 ;;; End of functions from pinview.data
 
 (defn file-exists? [path]
-  (println "Checking for file:" path)
+  ;(println "Checking for file:" path)
   (-> (fsp/access path fs/constants.F_OK)
-      (p/then (fn [_] (println "File exists:" path) true))
-      (p/catch (fn [_] (println "File does not exist:" path) false))))
+      (p/then (fn [_]
+                ;(println "File exists:" path)
+                true))
+      (p/catch (fn [_]
+                 ;(println "File does not exist:" path)
+                 false))))
 
 (def cli-options
   [["-v" nil "Verbosity level"
@@ -75,31 +79,33 @@
         (doseq [board-name (keys boards)]
           (println " -" board-name))))))
 
-(defn download-pin-assets [pin dir verbosity]
-  (let [pin-id (j/get pin :id)]
-    (-> (p/let [img-url (get-biggest-pin-url pin)
-                url-parts (.split img-url "/")
-                img-ext (when (and (last url-parts) (re-find #"\." (last url-parts))) (last (.split (last url-parts) ".")))
-                json-filename (path/join dir (str pin-id ".json"))
-                img-filename (when img-ext (path/join dir (str pin-id "." img-ext)))
-                json-exists? (file-exists? json-filename)
-                img-exists? (if img-filename (file-exists? img-filename) true)]
-          (println "Processing pin" pin-id)
+(defn download-pin-assets [pin dir _verbosity]
+  (p/let [pin-id (j/get pin :id)
+          img-url (get-biggest-pin-url pin)
+          url-parts (.split img-url "/")
+          img-ext (when (and (last url-parts) (re-find #"\." (last url-parts))) (last (.split (last url-parts) ".")))
+          json-filename (path/join dir (str pin-id ".json"))
+          img-filename (when img-ext (path/join dir (str pin-id "." img-ext)))
+          json-exists? (file-exists? json-filename)
+          img-exists? (if img-filename (file-exists? img-filename) true)
+          ;_ (println "Processing pin" pin-id)
+          downloads 
           (p/all
-           (cond-> []
-             (not json-exists?)
-             (conj (p/do!
-                     (println "Saving JSON for pin" pin-id "to" json-filename)
-                     (fsp/writeFile json-filename (js/JSON.stringify pin nil 2))))
+            (cond-> []
+              (not json-exists?)
+              (conj (p/let [download (fsp/writeFile json-filename (js/JSON.stringify pin nil 2))]
+                      (println "Saved JSON for pin" pin-id "to" json-filename)
+                      download))
 
-             (and img-filename (not img-exists?))
-             (conj (p/do!
-                     (println "Downloading image for pin" pin-id "from" img-url)
-                     (p/let [img-res (js/fetch img-url)
-                             img-buffer (.arrayBuffer img-res)]
-                       (println "Saving image for pin" pin-id "to" img-filename)
-                       (fsp/writeFile img-filename (js/Buffer.from img-buffer))))))))
-        (p/then #(if (seq %) 1 0)))))
+              (and img-filename (not img-exists?))
+              (conj (p/do!
+                      ;(println "Downloading image for pin" pin-id "from" img-url)
+                      (p/let [img-res (js/fetch img-url)
+                              img-buffer (.arrayBuffer img-res)
+                              download (fsp/writeFile img-filename (js/Buffer.from img-buffer))]
+                        (println "Saved image for pin" pin-id "to" img-filename)
+                        download)))))]
+    (if (seq downloads) 1 0)))
 
 (defn download-board-pins [username board-name verbosity]
   (p/let [user-pins (fetch-user-pins username)]
