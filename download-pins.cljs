@@ -7,12 +7,19 @@
     ["fs/promises" :as fsp]
     ["fs" :as fs]
     ["path" :as path]
-    [applied-science.js-interop :as j]))
+    [applied-science.js-interop :as j]
+    [nbb.core :refer [*file*]]))
 
 ;;; Functions from pinview.data
 (defn fetch-json [url]
   (p/let [res (js/fetch url)]
-    (when (j/get res :ok) (.json res))))
+    (if (j/get res :ok)
+      (.json res)
+      (p/let [body (p/catch (.text res) (fn [_] ""))]
+        (println "Error fetching" url)
+        (println "Status:" (j/get res :status) (j/get res :statusText))
+        (when (seq body) (println "Body:" body))
+        nil))))
 
 (defn fetch-user-pins [username]
   (let [url (str "https://api.pinterest.com/v3/pidgets/users/"
@@ -55,14 +62,14 @@
 (defn list-user-boards [username]
   (p/let [user-pins (fetch-user-pins username)]
     (if-not user-pins
-      (println "Could not fetch pins for user" username)
+      (println "Failed to fetch pins for user" username)
       (let [boards (get-unique-boards user-pins)]
         (println "Boards for" username ":")
         (doseq [board-name (keys boards)]
           (println " -" board-name))))))
 
 (defn download-pin-assets [pin dir verbosity]
-  (p/let [_ (when (> verbosity 0) (println "Downloading pin" (j/get pin :id)))]
+  (p/let [_ (when (> verbosity 0) (println "Processing pin" (j/get pin :id)))]
     (let [pin-id (j/get pin :id)
           img-url (get-biggest-pin-url pin)
           url-parts (.split img-url "/")
@@ -70,26 +77,34 @@
           json-filename (path/join dir (str pin-id ".json"))
           img-filename (when img-ext (path/join dir (str pin-id "." img-ext)))]
       (p/all
-        (cond-> [(fsp/writeFile json-filename (js/JSON.stringify pin nil 2))]
-          img-filename (conj (p/let [img-res (js/fetch img-url)
-                                     img-buffer (.arrayBuffer img-res)]
-                               (fsp/writeFile img-filename (js/Buffer.from img-buffer)))))))))
+       (cond-> []
+         (not (fs/existsSync json-filename))
+         (conj (p/do!
+                 (when (> verbosity 0) (println "Downloading JSON for pin" pin-id))
+                 (fsp/writeFile json-filename (js/JSON.stringify pin nil 2))))
+
+         (and img-filename (not (fs/existsSync img-filename)))
+         (conj (p/do!
+                 (when (> verbosity 0) (println "Downloading image for pin" pin-id))
+                 (p/let [img-res (js/fetch img-url)
+                         img-buffer (.arrayBuffer img-res)]
+                   (fsp/writeFile img-filename (js/Buffer.from img-buffer))))))))))
 
 (defn download-board-pins [username board-name verbosity]
   (p/let [user-pins (fetch-user-pins username)]
     (if-not user-pins
-      (println "Could not fetch pins for user" username)
+      (println "Failed to fetch pins for user" username)
       (let [boards (get-unique-boards user-pins)
             board (get boards board-name)]
         (if-not board
           (println "Board" board-name "not found for user" username)
           (p/let [board-pins-response (fetch-board board)]
             (if-not board-pins-response
-              (println "Could not fetch pins for board" board-name)
+              (println "Failed to fetch pins for board" board-name)
               (let [pins (j/get-in board-pins-response [:data :pins])
                     dir (path/join username board-name)]
                 (println "Found" (count pins) "pins on board" board-name)
-                (p/let [_ (fsp/mkdir dir {:recursive true})
+                (p/let [_ (fsp/mkdir dir #js {:recursive true})
                         results (p/all (for [pin pins]
                                          (download-pin-assets pin dir verbosity)))]
                   (println "Downloaded assets for" (count results) "pins to" dir))))))))))
@@ -128,13 +143,14 @@
 
 (defn get-args [argv]
   (if *file*
-    (let [argv-vec (mapv
-                     #(try (fs/realpathSync %)
-                           (catch :default _e %))
-                     (js->clj argv))
-          script-idx (.indexOf argv-vec *file*)]
+    (let [argv-clj (js->clj argv)
+          argv-resolved (mapv
+                          #(try (fs/realpathSync %)
+                                (catch :default _e %))
+                          argv-clj)
+          script-idx (.indexOf argv-resolved *file*)]
       (when (>= script-idx 0)
-        (not-empty (subvec argv-vec (inc script-idx)))))
+        (not-empty (subvec argv-clj (inc script-idx)))))
     (not-empty (js->clj (.slice argv
                                 (if
                                   (or
