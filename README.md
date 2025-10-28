@@ -36,4 +36,14 @@ pintbackup.mjs <username> "Board Name"
 
 This will create a directory structure like `<username>/<Board Name>/` and save each pin's data as a JSON file and its image.
 
+### Download all boards
+
+To download all pins from all boards for a user:
+
+```bash
+pintbackup.mjs <username> --all
+```
+
+This will create a directory structure like `<username>/<Board Name>/` for each board and save each pin's data as a JSON file and its image.
+
 The script will only download files that don't already exist, so you can run it multiple times to keep your backup up to date.
