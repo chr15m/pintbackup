@@ -57,7 +57,8 @@
                  false))))
 
 (def cli-options
-  [["-v" nil "Verbosity level"
+  [["-a" "--all" "Download all boards for the user"]
+   ["-v" nil "Verbosity level"
     :id :verbosity
     :default 0
     :update-fn inc]
@@ -66,6 +67,7 @@
 (defn print-usage [summary]
   (println "Usage:")
   (println "  npx nbb download-pins.cljs <username> [board-name]")
+  (println "  npx nbb download-pins.cljs <username> --all")
   (println)
   (println "Options:")
   (println summary))
@@ -129,6 +131,20 @@
                         total-pins-in-folder (count (filter #(.endsWith % ".json") (js->clj all-files)))]
                   (println "Downloaded" newly-downloaded "new pins of" (count pins) "board pins." total-pins-in-folder "total pins in folder."))))))))))
 
+(defn download-all-boards [username verbosity]
+  (p/let [user-pins (fetch-user-pins username)]
+    (if-not user-pins
+      (println "Failed to fetch pins for user" username)
+      (let [boards (get-unique-boards user-pins)
+            board-names (keys boards)]
+        (println "Found" (count board-names) "boards for user" username)
+        (p/loop [remaining board-names]
+          (when (seq remaining)
+            (let [board-name (first remaining)]
+              (println "\n=== Downloading board:" board-name "===")
+              (p/let [_ (download-board-pins username board-name verbosity)]
+                (p/recur (rest remaining))))))))))
+
 (defn main [& args]
   (let [{:keys [options arguments errors summary]} (cli/parse-opts args cli-options)
         [username board-name] arguments]
@@ -151,14 +167,26 @@
         (print-usage summary)
         (js/process.exit 1))
 
+      (and board-name (:all options))
+      (do
+        (println "Error: cannot specify both a board name and --all flag.")
+        (print-usage summary)
+        (js/process.exit 1))
+
       :else
       (let [verbosity (:verbosity options)]
         (when (> verbosity 0)
           (println "Running with options:" (pr-str options))
           (println "Arguments:" (pr-str arguments)))
 
-        (if board-name
+        (cond
+          (:all options)
+          (download-all-boards username verbosity)
+
+          board-name
           (download-board-pins username board-name verbosity)
+
+          :else
           (list-user-boards username))))))
 
 (defn get-args [argv]
